@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QPropertyAnimation,
+    Qt,
+    QTimer,
+    pyqtProperty,
+)
 from PyQt6.QtGui import QColor, QCursor, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -36,6 +43,8 @@ from dock_tooltip import DockTooltip
 from settings_dialog import SettingsDialog
 from update_checker import CheckWorker, DownloadWorker
 
+BAR_THICKNESS = 8
+
 
 class DockWindow(QWidget):
     """Окно-док поверх всех окон, не попадающее в Alt+Tab."""
@@ -58,11 +67,14 @@ class DockWindow(QWidget):
         self.colors: dict = THEMES["dark"]
         self.items: list[DockItem] = []
         self._app_items: list[DockItem] = []
-        self._hidden_items: set[DockItem] = set()
+        self._overflow_hidden: set[DockItem] = set()
         self._pixmap_cache: dict[str, QPixmap] = {}
         self._apps_signature: tuple | None = None
         self._paused = False
 
+        self._collapse = 0.0
+        self._collapse_anim: QPropertyAnimation | None = None
+        self._collapse_target: float | None = None
         self._hovered: DockItem | None = None
         self._drag_item: DockItem | None = None
         self._scroll_start = 0
@@ -88,7 +100,12 @@ class DockWindow(QWidget):
 
         self._check_worker: CheckWorker | None = None
         self._download_worker: DownloadWorker | None = None
+        self._update_thread: CheckWorker | DownloadWorker | None = None
+        self._update_worker: CheckWorker | DownloadWorker | None = None
         QTimer.singleShot(3000, self.auto_check_updates)
+        self._collapse_timer = QTimer(self)
+        self._collapse_timer.timeout.connect(self._maybe_collapse)
+        self._collapse_timer.start(150)
 
     # --- построение ------------------------------------------------------
     def _build_layout(self) -> None:
@@ -217,7 +234,7 @@ class DockWindow(QWidget):
                 widget.deleteLater()
         self.items = []
         self._app_items = []
-        self._hidden_items = set()
+        self._overflow_hidden = set()
 
         icon_size = int(self.config.get("icon_size", 48))
         self._arrow_back = DockItem(self, "arrow_back", icon_size=icon_size)
@@ -291,23 +308,82 @@ class DockWindow(QWidget):
         hidden: set[DockItem] = set()
         if capacity is None or len(apps) <= capacity:
             self._scroll_start = 0
-            for item in apps:
-                item.setVisible(True)
-            self._arrow_back.setVisible(False)
-            self._arrow_forward.setVisible(False)
             hidden.update([self._arrow_back, self._arrow_forward])
         else:
             maximum = max(0, len(apps) - capacity)
             self._scroll_start = max(0, min(self._scroll_start, maximum))
             for index, item in enumerate(apps):
-                visible = self._scroll_start <= index < self._scroll_start + capacity
-                item.setVisible(visible)
-                if not visible:
+                if not (self._scroll_start <= index < self._scroll_start + capacity):
                     hidden.add(item)
-            self._arrow_back.setVisible(True)
-            self._arrow_forward.setVisible(True)
-        self._hidden_items = hidden
+        self._overflow_hidden = hidden
+        self._sync_visibility()
         self._schedule_reposition()
+
+    def _sync_visibility(self) -> None:
+        collapsed = self._collapse > 0.5
+        for item in self.items:
+            item.setVisible((not collapsed) and item not in self._overflow_hidden)
+
+    # --- сворачивание в плашку -------------------------------------------
+    def get_collapse(self) -> float:
+        return self._collapse
+
+    def set_collapse(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        self._collapse = value
+        self._sync_visibility()
+        self.panel.update()
+        self._schedule_reposition()
+
+    collapse = pyqtProperty(float, fget=get_collapse, fset=set_collapse)
+
+    def expand(self) -> None:
+        self._animate_collapse(0.0)
+
+    def _animate_collapse(self, target: float) -> None:
+        target = float(target)
+        if self._collapse_target == target and self._collapse_anim is not None:
+            return
+        if self._collapse_anim is not None:
+            self._collapse_anim.stop()
+        self._collapse_target = target
+        animation = QPropertyAnimation(self, b"collapse", self)
+        animation.setDuration(200)
+        animation.setStartValue(self._collapse)
+        animation.setEndValue(target)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.start()
+        self._collapse_anim = animation
+
+    def _update_in_progress(self) -> bool:
+        for worker in (self._check_worker, self._download_worker):
+            if worker is not None and worker.isRunning():
+                return True
+        return False
+
+    def _maybe_collapse(self) -> None:
+        if not self.config.get("auto_collapse", True):
+            return
+        if self._paused or self._drag_item is not None or not self.isVisible():
+            return
+        if self._update_in_progress():
+            return
+        if self.frameGeometry().contains(QCursor.pos()):
+            return
+        self._tooltip.hide()
+        self._animate_collapse(1.0)
+
+    def _schedule_collapse(self, delay: int = 300) -> None:
+        if self.config.get("auto_collapse", True):
+            QTimer.singleShot(delay, self._maybe_collapse)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.expand()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._schedule_collapse()
+        super().leaveEvent(event)
 
     def _scroll_by(self, delta: int) -> None:
         capacity = self._capacity() or 0
@@ -472,6 +548,7 @@ class DockWindow(QWidget):
         finally:
             self._paused = False
             self._apps_signature = None
+            self._schedule_collapse()
 
     def _on_item_context(self, item: DockItem, position) -> None:
         payload = item.payload
@@ -501,6 +578,7 @@ class DockWindow(QWidget):
         finally:
             self._paused = False
             self._apps_signature = None
+            self._schedule_collapse()
 
     def _toggle_pin(self, payload: dict) -> None:
         key = payload["key"]
@@ -591,7 +669,7 @@ class DockWindow(QWidget):
         self.reposition()
 
     def _desired_size(self) -> tuple[int, int]:
-        visible = [item for item in self.items if item not in self._hidden_items]
+        visible = [item for item in self.items if item not in self._overflow_hidden]
         sizes = [item.width() for item in visible] or [
             int(self.config.get("icon_size", 48)) + 16
         ]
@@ -604,15 +682,26 @@ class DockWindow(QWidget):
             panel_w, panel_h = along, across
         return panel_w + 2 * SHADOW_MARGIN, panel_h + 2 * SHADOW_MARGIN
 
+    def _current_size(self) -> tuple[int, int]:
+        full_width, full_height = self._desired_size()
+        progress = self._collapse
+        if progress <= 0.001:
+            return full_width, full_height
+        if self.side in ("bottom", "top"):
+            height = full_height + (BAR_THICKNESS - full_height) * progress
+            return full_width, max(BAR_THICKNESS, int(round(height)))
+        width = full_width + (BAR_THICKNESS - full_width) * progress
+        return max(BAR_THICKNESS, int(round(width))), full_height
+
     def reposition(self) -> None:
         screens = QApplication.screens()
         if not screens:
             return
         index = max(0, min(int(self.config.get("monitor", 0)), len(screens) - 1))
-        geo = screens[index].availableGeometry()
-        self.resize(*self._desired_size())
+        geo = screens[index].geometry()
+        self.resize(*self._current_size())
         width, height = self.width(), self.height()
-        offset = int(self.config.get("offset", 14))
+        offset = int(self.config.get("offset", 0))
         if self.side == "bottom":
             x = geo.x() + (geo.width() - width) // 2
             y = geo.y() + geo.height() - height - offset
@@ -631,7 +720,7 @@ class DockWindow(QWidget):
         screens = QApplication.screens()
         if not screens:
             return False
-        geo = screens[max(0, min(int(self.config.get("monitor", 0)), len(screens) - 1))].availableGeometry()
+        geo = screens[max(0, min(int(self.config.get("monitor", 0)), len(screens) - 1))].geometry()
         if self.side == "bottom":
             return point.y() >= geo.bottom() - 4
         if self.side == "top":
@@ -679,6 +768,8 @@ class DockWindow(QWidget):
         worker.failed.connect(lambda message: self._on_update_failed(message, silent))
         worker.finished.connect(self._on_update_worker_finished)
         self._check_worker = worker
+        self._update_thread = worker
+        self._update_worker = worker
         worker.start()
 
     def _on_update_worker_finished(self) -> None:
@@ -725,6 +816,8 @@ class DockWindow(QWidget):
             worker.failed.connect(self._on_download_failed)
             worker.finished.connect(self._on_update_worker_finished)
             self._download_worker = worker
+            self._update_thread = worker
+            self._update_worker = worker
             worker.start()
         except Exception as exc:  # noqa: BLE001
             self._paused = False
@@ -764,11 +857,45 @@ class DockWindow(QWidget):
         finally:
             self._paused = False
             self._apps_signature = None
+            self._schedule_collapse()
+            self._schedule_collapse()
 
     def _on_settings_changed(self) -> None:
         self.apply_theme()
         self._apply_orientation()
         self._refresh_apps(force=True)
+        if self.config.get("auto_collapse", True):
+            self._schedule_collapse(200)
+        else:
+            self.expand()
+
+    # --- управление из трея ----------------------------------------------
+    def show_panel(self) -> None:
+        self.show()
+        self.reposition()
+        self.expand()
+        self.raise_()
+
+    def toggle_panel(self) -> None:
+        if self.isVisible():
+            self.hide()
+        else:
+            self.show_panel()
+
+    def reload_config(self) -> None:
+        self.apply_theme()
+        self._apply_orientation()
+        self._refresh_apps(force=True)
+        self.reposition()
+
+    def restart(self) -> None:
+        if getattr(sys, "frozen", False):
+            subprocess.Popen([sys.executable])
+        else:
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve().with_name("main.py"))]
+            )
+        QApplication.quit()
 
 
 def create_dock(config: cfg_mod.Config) -> DockWindow:

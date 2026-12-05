@@ -6,11 +6,27 @@ import os
 import subprocess
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 import httpx
 
 _API = "https://api.github.com/repos/{repo}/releases/latest"
+
+
+def log_update_error(error: BaseException) -> None:
+    """Записать трассировку ошибки обновления в update.log рядом с .exe."""
+    base = (
+        Path(sys.executable).resolve().parent
+        if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent
+    )
+    try:
+        with open(base / "update.log", "a", encoding="utf-8") as fh:
+            fh.write(traceback.format_exc())
+            fh.write(f"\n{type(error).__name__}: {error}\n\n")
+    except OSError:
+        pass
 
 
 class UpdateError(Exception):
@@ -183,7 +199,10 @@ def apply_update(new_exe: Path) -> bool:
     try:
         subprocess.Popen(
             ["cmd", "/c", str(bat)],
-            creationflags=0x08000000,  # CREATE_NO_WINDOW
+            creationflags=(
+                subprocess.DETACHED_PROCESS
+                | subprocess.CREATE_NEW_PROCESS_GROUP
+            ),
             close_fds=True,
         )
     except OSError as exc:

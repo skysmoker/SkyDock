@@ -23,6 +23,7 @@ class CheckWorker(QThread):
                 self._repo, self._current, self._token
             )
         except Exception as exc:  # noqa: BLE001
+            updater.log_update_error(exc)
             self.failed.emit(str(exc))
         else:
             self.found.emit(result)
@@ -41,6 +42,7 @@ class DownloadWorker(QThread):
         try:
             path = updater.download_update(self._url, self._token)
         except Exception as exc:  # noqa: BLE001
+            updater.log_update_error(exc)
             self.failed.emit(str(exc))
         else:
             self.done.emit(str(path))

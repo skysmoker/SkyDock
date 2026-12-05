@@ -8,22 +8,24 @@ import sys
 from pathlib import Path
 
 APP_NAME = "SkyDock"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 APP_USER_MODEL_ID = "SkySmoker.SkyDock"
 AUTHOR = "Иван Черкез (@SkySmoker)"
 COPYRIGHT = "© Иван Черкез (@SkySmoker), 2025"
 GITHUB_REPO = "skysmoker/SkyDock"
 
 DEFAULTS: dict = {
+    "layout_version": 3,
     "monitor": 0,
     "side": "bottom",          # bottom | top | left | right
-    "offset": 14,              # отступ от края экрана, px
+    "offset": 0,               # отступ от края экрана, px
     "icon_size": 48,
     "magnification": 1.65,     # масштаб при наведении
     "theme": "system",         # dark | light | system
     "max_length": 0,           # 0 — авто (доля экрана), иначе px
     "opacity": 0.78,
     "pinned": [],              # [{name, path, app_id?}]
+    "auto_collapse": True,     # сжиматься в тонкую плашку
     "autostart": False,
     "autoupdate": True,
     "hide_fullscreen": False,
@@ -65,11 +67,17 @@ class Config:
             return
         if not isinstance(raw, dict):
             return
+        stored_version = int(raw.get("layout_version", 1))
         for key, default in DEFAULTS.items():
             self.data[key] = raw.get(key, default)
         for key, value in raw.items():
             if key not in self.data:
                 self.data[key] = value
+        # Миграция: панель теперь прижата к краю (без старого отступа).
+        if stored_version < 3:
+            self.data["offset"] = 0
+            self.data["layout_version"] = 3
+            self.save()
 
     def save(self) -> None:
         try:

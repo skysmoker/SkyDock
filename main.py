@@ -7,7 +7,7 @@ import os
 import sys
 
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 import config as cfg_mod
 from dock_window import DockWindow
@@ -33,6 +33,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(cfg_mod.APP_NAME)
     app.setApplicationVersion(cfg_mod.APP_VERSION)
+    app.setQuitOnLastWindowClosed(False)
 
     icon_path = _resource_path("assets/app.ico")
     if os.path.exists(icon_path):
@@ -44,6 +45,12 @@ def main() -> int:
         window.setWindowIcon(QIcon(icon_path))
     window.show()
     window.reposition()
+
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        from tray import TrayManager
+
+        window.tray = TrayManager(window, app, icon_path)
+
     return app.exec()
 
 

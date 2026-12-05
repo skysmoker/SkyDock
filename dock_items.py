@@ -43,7 +43,7 @@ THEMES: dict[str, dict] = {
     },
 }
 
-SHADOW_MARGIN = 26
+SHADOW_MARGIN = 0
 PANEL_RADIUS = 20
 PANEL_PADDING = 10
 ITEM_SPACING = 4
@@ -294,13 +294,44 @@ class DockPanel(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         colors = self._window.colors
+        progress = float(getattr(self._window, "collapse", 0.0))
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
         path.addRoundedRect(rect, PANEL_RADIUS, PANEL_RADIUS)
+
+        bg1 = QColor(*colors["bg1"])
+        bg2 = QColor(*colors["bg2"])
+        if progress > 0.01:
+            factor = 1.0 - 0.45 * progress
+            bg1.setAlpha(max(15, int(bg1.alpha() * factor)))
+            bg2.setAlpha(max(15, int(bg2.alpha() * factor)))
         gradient = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        gradient.setColorAt(0.0, QColor(*colors["bg1"]))
-        gradient.setColorAt(1.0, QColor(*colors["bg2"]))
+        gradient.setColorAt(0.0, bg1)
+        gradient.setColorAt(1.0, bg2)
         painter.fillPath(path, gradient)
         painter.setPen(QPen(QColor(*colors["border"]), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+
+        if progress > 0.5:
+            bar_color = QColor(*colors["text"])
+            bar_color.setAlpha(int(150 * progress))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bar_color)
+            if self._window.side in ("bottom", "top"):
+                width = min(rect.width() * 0.5, 160.0)
+                bar = QRectF(
+                    rect.center().x() - width / 2,
+                    rect.center().y() - 1.5,
+                    width,
+                    3.0,
+                )
+            else:
+                height = min(rect.height() * 0.5, 160.0)
+                bar = QRectF(
+                    rect.center().x() - 1.5,
+                    rect.center().y() - height / 2,
+                    3.0,
+                    height,
+                )
+            painter.drawRoundedRect(bar, 1.5, 1.5)
