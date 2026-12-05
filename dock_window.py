@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -108,6 +109,7 @@ class DockWindow(QWidget):
         self._collapse_timer = QTimer(self)
         self._collapse_timer.timeout.connect(self._maybe_collapse)
         self._collapse_timer.start(150)
+        self._collapse_allowed_at = time.monotonic() + 4.0
 
     # --- построение ------------------------------------------------------
     def _build_layout(self) -> None:
@@ -363,6 +365,8 @@ class DockWindow(QWidget):
 
     def _maybe_collapse(self) -> None:
         if not self.config.get("auto_collapse", True):
+            return
+        if time.monotonic() < self._collapse_allowed_at:
             return
         if self._paused or self._drag_item is not None or not self.isVisible():
             return
@@ -700,7 +704,7 @@ class DockWindow(QWidget):
         if not screens:
             return
         index = max(0, min(int(self.config.get("monitor", 0)), len(screens) - 1))
-        geo = screens[index].geometry()
+        geo = screens[index].availableGeometry()
         self.resize(*self._current_size())
         width, height = self.width(), self.height()
         offset = int(self.config.get("offset", 0))
@@ -722,7 +726,7 @@ class DockWindow(QWidget):
         screens = QApplication.screens()
         if not screens:
             return False
-        geo = screens[max(0, min(int(self.config.get("monitor", 0)), len(screens) - 1))].geometry()
+        geo = screens[max(0, min(int(self.config.get("monitor", 0)), len(screens) - 1))].availableGeometry()
         if self.side == "bottom":
             return point.y() >= geo.bottom() - 4
         if self.side == "top":
@@ -879,6 +883,7 @@ class DockWindow(QWidget):
 
     # --- управление из трея ----------------------------------------------
     def show_panel(self) -> None:
+        self._collapse_allowed_at = time.monotonic() + 2.0
         self.show()
         self.reposition()
         self.expand()

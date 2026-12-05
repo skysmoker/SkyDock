@@ -8,7 +8,7 @@
 macOS / iOS: полупрозрачная «стеклянная» подложка, плавное увеличение иконок,
 индикаторы запущенных приложений и аккуратная интеграция с системой.
 
-**Версия:** 1.0.3 · **Автор:** Иван Черкез (@SkySmoker) · **Лицензия:** MIT
+**Версия:** 1.0.4 · **Автор:** Иван Черкез (@SkySmoker) · **Лицензия:** MIT
 
 ## Скриншоты
 
@@ -49,7 +49,8 @@ macOS / iOS: полупрозрачная «стеклянная» подлож�
 
 ## Скачать
 
-Готовый портативный `SkyDock.exe` — в разделе **[Releases](../../releases)**.
+Готовая сборка `SkyDock-<версия>-win64.zip` — в разделе **[Releases](../../releases)**.
+Распакуйте архив и запустите `SkyDock\SkyDock.exe`.
 
 ## Требования
 
@@ -69,17 +70,17 @@ python main.py
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconfirm --onefile --noconsole --noupx --name SkyDock ^
+pyinstaller --noconfirm --onedir --noconsole --noupx --name SkyDock ^
     --icon assets/app.ico --version-file version_info.txt ^
-    --runtime-tmpdir . --add-data "assets;assets" ^
-    --hidden-import win32com.client main.py
+    --add-data "assets;assets" --hidden-import win32com.client main.py
 ```
 
-Готовый файл — `dist/SkyDock.exe`. Приложение портативное: `config.json` и
-`icons_cache/` создаются рядом с `.exe`.
+Готовая папка — `dist/SkyDock/` (внутри `SkyDock.exe` и `_internal/`). Для
+раздачи упакуйте её в ZIP (без внешней папки). Приложение портативное:
+`config.json` и `icons_cache/` создаются рядом с `.exe`.
 
-> `--runtime-tmpdir .` заставляет onefile-сборку распаковываться рядом с `.exe`,
-> а не в `%TEMP%` — это надёжнее в средах с ограниченной временной папкой.
+> Сборка `--onedir` не распаковывается в `%TEMP%` при запуске, поэтому не
+> выдаёт предупреждений о временном каталоге и надёжнее при обновлениях.
 
 ### SmartScreen
 

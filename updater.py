@@ -99,9 +99,14 @@ def check_for_update(repo: str, current: str, token: str = "") -> dict | None:
 
     asset = None
     for candidate in assets:
-        if str(candidate.get("name", "")).lower().endswith(".exe"):
+        if str(candidate.get("name", "")).lower().endswith(".zip"):
             asset = candidate
             break
+    if asset is None:
+        for candidate in assets:
+            if str(candidate.get("name", "")).lower().endswith(".exe"):
+                asset = candidate
+                break
     if asset is None:
         for candidate in assets:
             if candidate.get("browser_download_url"):
@@ -132,7 +137,8 @@ def download_update(url: str, token: str = "") -> Path:
 
     :raises UpdateError: если файл не скачан или пуст.
     """
-    target = Path(tempfile.gettempdir()) / "SkyDock-update.exe"
+    suffix = ".zip" if url.split("?")[0].lower().endswith(".zip") else ".exe"
+    target = Path(tempfile.gettempdir()) / f"SkyDock-update{suffix}"
     try:
         with _client(120, token) as client:
             with client.stream("GET", url) as response:
@@ -154,6 +160,55 @@ def download_update(url: str, token: str = "") -> Path:
     return target
 
 
+def _apply_zip_update(archive: Path) -> bool:
+    """Распаковать ZIP-обновление (onedir) поверх папки приложения."""
+    current = Path(sys.executable)
+    destination = current.parent
+    pid = os.getpid()
+    bat = Path(tempfile.gettempdir()) / "skydock_update.bat"
+    script = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        f'set "ZIP={archive}"\r\n'
+        f'set "DEST={destination}"\r\n'
+        f'set "EXE={current}"\r\n'
+        ":wait\r\n"
+        f'tasklist /FI "PID eq {pid}" /NH 2>nul | find "{pid}" >nul\r\n'
+        "if not errorlevel 1 (\r\n"
+        "  timeout /t 1 /nobreak >nul\r\n"
+        "  goto wait\r\n"
+        ")\r\n"
+        ":unpack\r\n"
+        "powershell -NoProfile -ExecutionPolicy Bypass "
+        "-Command \"Expand-Archive -LiteralPath '%ZIP%' "
+        "-DestinationPath '%DEST%' -Force\" >nul 2>&1\r\n"
+        "if errorlevel 1 (\r\n"
+        "  timeout /t 2 /nobreak >nul\r\n"
+        "  goto unpack\r\n"
+        ")\r\n"
+        'powershell -NoProfile -ExecutionPolicy Bypass '
+        "-Command \"Unblock-File -LiteralPath '%EXE%'\" >nul 2>&1\r\n"
+        'start "" "%EXE%"\r\n'
+        'del "%~f0"\r\n'
+    )
+    try:
+        bat.write_text(script, encoding="utf-8")
+    except OSError as exc:
+        raise UpdateError(f"Не удалось создать скрипт обновления: {exc}") from exc
+    try:
+        subprocess.Popen(
+            ["cmd", "/c", str(bat)],
+            creationflags=(
+                subprocess.DETACHED_PROCESS
+                | subprocess.CREATE_NEW_PROCESS_GROUP
+            ),
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise UpdateError(f"Не удалось запустить обновление: {exc}") from exc
+    return True
+
+
 def apply_update(new_exe: Path) -> bool:
     """Подменить работающий .exe после выхода и перезапустить приложение.
 
@@ -165,6 +220,8 @@ def apply_update(new_exe: Path) -> bool:
     new_exe = Path(new_exe)
     if not new_exe.exists() or new_exe.stat().st_size <= 0:
         raise UpdateError("Файл обновления не найден или пуст.")
+    if new_exe.suffix.lower() == ".zip":
+        return _apply_zip_update(new_exe)
 
     current = Path(sys.executable)
     pid = os.getpid()
