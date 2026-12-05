@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -22,18 +24,66 @@ SIDES = [("Снизу по центру", "bottom"), ("Сверху по цен�
          ("Слева по центру", "left"), ("Справа по центру", "right")]
 THEMES = [("Системная", "system"), ("Тёмная", "dark"), ("Светлая", "light")]
 
+_ASSETS = Path(__file__).resolve().parent / "assets"
+
 
 def _qss(dark: bool) -> str:
     if dark:
         bg, fg, field, border, btn = "#1b1f24", "#d7dce2", "#23272e", "#3a424b", "#2a3138"
+        hover, suffix = "rgba(92, 152, 255, 0.30)", "dark"
     else:
         bg, fg, field, border, btn = "#f4f6fa", "#1f2328", "#ffffff", "#c9d1d9", "#e9edf3"
+        hover, suffix = "rgba(49, 109, 202, 0.22)", "light"
+    up = (_ASSETS / f"spin_up_{suffix}.png").as_posix()
+    down = (_ASSETS / f"spin_down_{suffix}.png").as_posix()
     return f"""
     QDialog {{ background: {bg}; }}
     QLabel {{ color: {fg}; background: transparent; }}
-    QComboBox, QSpinBox, QDoubleSpinBox {{
+    QComboBox {{
         background: {field}; color: {fg}; border: 1px solid {border};
-        border-radius: 8px; padding: 6px 8px;
+        border-radius: 8px; padding: 6px 26px 6px 8px;
+    }}
+    QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: top right;
+        width: 20px;
+        border: none;
+        background: transparent;
+    }}
+    QComboBox::down-arrow {{
+        image: url({down}); width: 10px; height: 10px;
+    }}
+    QSpinBox, QDoubleSpinBox {{
+        background: {field}; color: {fg}; border: 1px solid {border};
+        border-radius: 8px; padding: 6px 24px 6px 8px;
+    }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin: border;
+        subcontrol-position: top right;
+        width: 18px;
+        height: 15px;
+        background: transparent;
+        border-left: 1px solid {border};
+        border-top-right-radius: 8px;
+    }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border;
+        subcontrol-position: bottom right;
+        width: 18px;
+        height: 15px;
+        background: transparent;
+        border-left: 1px solid {border};
+        border-bottom-right-radius: 8px;
+    }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+    QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+        background: {hover};
+    }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        image: url({up}); width: 10px; height: 10px;
+    }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        image: url({down}); width: 10px; height: 10px;
     }}
     QComboBox QAbstractItemView {{ background: {field}; color: {fg}; }}
     QCheckBox {{ color: {fg}; background: transparent; spacing: 8px; }}

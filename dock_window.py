@@ -686,21 +686,26 @@ class DockWindow(QWidget):
         self._apps_signature = None
 
     def _on_update_found(self, update: dict | None, silent: bool) -> None:
-        if not update:
-            if not silent:
-                QMessageBox.information(
-                    self,
-                    "Обновления",
-                    f"Установлена последняя версия: {cfg_mod.APP_VERSION}.",
-                )
-            return
-        answer = QMessageBox.question(
-            self,
-            "Доступно обновление",
-            f"Доступна версия {update['version']}.\nСкачать и установить сейчас?",
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self._download_update(update)
+        try:
+            if not update:
+                if not silent:
+                    QMessageBox.information(
+                        self,
+                        "Обновления",
+                        f"Установлена последняя версия: {cfg_mod.APP_VERSION}.",
+                    )
+                return
+            answer = QMessageBox.question(
+                self,
+                "Доступно обновление",
+                f"Доступна версия {update['version']}.\nСкачать и установить сейчас?",
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self._download_update(update)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(
+                self, "Обновление", f"Ошибка обновления:\n{exc}"
+            )
 
     def _on_update_failed(self, message: str, silent: bool) -> None:
         if not silent:
@@ -711,26 +716,36 @@ class DockWindow(QWidget):
             )
 
     def _download_update(self, update: dict) -> None:
-        self._paused = True
-        worker = DownloadWorker(
-            update["url"], str(self.config.get("github_token", ""))
-        )
-        worker.done.connect(self._on_download_done)
-        worker.failed.connect(self._on_download_failed)
-        worker.finished.connect(self._on_update_worker_finished)
-        self._download_worker = worker
-        worker.start()
+        try:
+            self._paused = True
+            worker = DownloadWorker(
+                update["url"], str(self.config.get("github_token", ""))
+            )
+            worker.done.connect(self._on_download_done)
+            worker.failed.connect(self._on_download_failed)
+            worker.finished.connect(self._on_update_worker_finished)
+            self._download_worker = worker
+            worker.start()
+        except Exception as exc:  # noqa: BLE001
+            self._paused = False
+            QMessageBox.warning(
+                self, "Обновление", f"Не удалось начать загрузку:\n{exc}"
+            )
 
     def _on_download_done(self, path: str) -> None:
         self._paused = False
         try:
-            updater.apply_update(Path(path))
+            target = Path(path)
+            if not target.exists() or target.stat().st_size <= 0:
+                raise updater.UpdateError("Скачанный файл пуст.")
+            started = updater.apply_update(target)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(
                 self, "Обновление", f"Не удалось установить обновление:\n{exc}"
             )
             return
-        QApplication.quit()
+        if started:
+            QApplication.quit()
 
     def _on_download_failed(self, message: str) -> None:
         self._paused = False

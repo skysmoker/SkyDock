@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "SkyDock"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_USER_MODEL_ID = "SkySmoker.SkyDock"
 AUTHOR = "Иван Черкез (@SkySmoker)"
 COPYRIGHT = "© Иван Черкез (@SkySmoker), 2025"
