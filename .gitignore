@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Локальные данные приложения
+config.json
+config.tmp
+icons_cache/
+
+# Тестовые скриншоты и логи
+_*.png
+*.log
+_tmp/
