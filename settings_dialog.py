@@ -31,11 +31,19 @@ def _qss(dark: bool) -> str:
     return f"""
     QDialog {{ background: {bg}; }}
     QLabel {{ color: {fg}; background: transparent; }}
-    QComboBox, QSpinBox {{
+    QComboBox, QSpinBox, QDoubleSpinBox {{
         background: {field}; color: {fg}; border: 1px solid {border};
         border-radius: 8px; padding: 6px 8px;
     }}
     QComboBox QAbstractItemView {{ background: {field}; color: {fg}; }}
+    QCheckBox {{ color: {fg}; background: transparent; spacing: 8px; }}
+    QCheckBox::indicator {{
+        width: 16px; height: 16px; border: 1px solid {border};
+        border-radius: 4px; background: {field};
+    }}
+    QCheckBox::indicator:checked {{
+        background: #316dca; border-color: #316dca;
+    }}
     QPushButton {{
         background: {btn}; color: {fg}; border: 1px solid {border};
         border-radius: 8px; padding: 7px 16px;
