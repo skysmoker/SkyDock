@@ -83,7 +83,9 @@ class DockItem(QWidget):
         self._anim: QPropertyAnimation | None = None
         self._press_pos: QPoint | None = None
         self._dragging = False
-        self.setFixedSize(icon_size + BASE_PADDING, icon_size + BASE_PADDING)
+        magnification = float(window.config.get("magnification", 1.65))
+        self._max_size = int(icon_size * magnification) + BASE_PADDING
+        self.setFixedSize(self._max_size, self._max_size)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -96,13 +98,27 @@ class DockItem(QWidget):
         if abs(value - self._zoom) < 0.002:
             return
         self._zoom = value
-        base = self._icon_size + BASE_PADDING
-        magnification = float(self._window.config.get("magnification", 1.65))
-        maximum = int(self._icon_size * magnification) + BASE_PADDING
-        size = int(round(base + (maximum - base) * value))
-        self.setFixedSize(size, size)
         self.update()
-        self._window._schedule_reposition()
+
+    def icon_rect(self) -> QRectF:
+        """Прямоугольник иконки внутри фиксированного слота."""
+        inner = QRectF(self.rect()).adjusted(8, 8, -8, -8)
+        base = float(self._icon_size)
+        size = base + (inner.width() - base) * self._zoom
+        side = self._window.side
+        if side == "bottom":
+            x = self.rect().center().x() - size / 2
+            y = inner.bottom() - size
+        elif side == "top":
+            x = self.rect().center().x() - size / 2
+            y = inner.top()
+        elif side == "left":
+            x = inner.left()
+            y = self.rect().center().y() - size / 2
+        else:
+            x = inner.right() - size
+            y = self.rect().center().y() - size / 2
+        return QRectF(x, y, size, size)
 
     zoom = pyqtProperty(float, fget=get_zoom, fset=set_zoom)
 
@@ -179,36 +195,36 @@ class DockItem(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         colors = self._window.colors
         side = self._window.side
-        rect = QRectF(self.rect()).adjusted(6, 6, -6, -6)
+        icon = self.icon_rect()
+        glow = icon.adjusted(-4, -4, 4, 4)
 
         if self.payload.get("running"):
             highlight = QColor(*colors["accent"])
             highlight.setAlpha(24 if not self._hover else 0)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(highlight)
-            painter.drawRoundedRect(rect, 13, 13)
+            painter.drawRoundedRect(glow, 13, 13)
 
         if self._hover:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(*colors["hover"]))
-            painter.drawRoundedRect(rect, 13, 13)
+            painter.drawRoundedRect(glow, 13, 13)
 
-        inner = rect.adjusted(4, 4, -4, -4)
         if self._pixmap is not None and not self._pixmap.isNull():
             painter.drawPixmap(
-                inner.toRect(),
+                icon.toRect(),
                 self._pixmap.scaled(
-                    inner.size().toSize(),
+                    icon.size().toSize(),
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 ),
             )
         else:
             self._draw_glyph(
-                painter, inner, QColor(*colors["text"]), QColor(*colors["accent"])
+                painter, icon, QColor(*colors["text"]), QColor(*colors["accent"])
             )
 
-        self._draw_indicator(painter, rect, side, colors)
+        self._draw_indicator(painter, icon, side, colors)
 
     def _draw_glyph(self, painter: QPainter, rect: QRectF, text: QColor, accent: QColor) -> None:
         painter.save()
@@ -294,10 +310,28 @@ class DockPanel(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         colors = self._window.colors
+        side = self._window.side
         progress = float(getattr(self._window, "collapse", 0.0))
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        panel = QRectF(self.rect())
+        icon = int(self._window.config.get("icon_size", 48))
+        magnification = float(self._window.config.get("magnification", 1.65))
+        base_thickness = icon + BASE_PADDING + 2 * PANEL_PADDING
+        full_thickness = int(icon * magnification) + BASE_PADDING + 2 * PANEL_PADDING
+        thickness = base_thickness + (full_thickness - base_thickness) * progress
+        horizontal = side in ("bottom", "top")
+        short = panel.height() if horizontal else panel.width()
+        thickness = min(thickness, short)
+        if horizontal:
+            top = panel.bottom() - thickness if side == "bottom" else panel.top()
+            bg = QRectF(panel.left(), top, panel.width(), thickness)
+        else:
+            left = panel.left() if side == "left" else panel.right() - thickness
+            bg = QRectF(left, panel.top(), thickness, panel.height())
+
+        radius = min(PANEL_RADIUS, bg.height() / 2, bg.width() / 2)
         path = QPainterPath()
-        path.addRoundedRect(rect, PANEL_RADIUS, PANEL_RADIUS)
+        path.addRoundedRect(bg.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        painter.setClipPath(path)
 
         bg1 = QColor(*colors["bg1"])
         bg2 = QColor(*colors["bg2"])
@@ -305,7 +339,7 @@ class DockPanel(QWidget):
             factor = 1.0 - 0.45 * progress
             bg1.setAlpha(max(15, int(bg1.alpha() * factor)))
             bg2.setAlpha(max(15, int(bg2.alpha() * factor)))
-        gradient = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        gradient = QLinearGradient(0, bg.top(), 0, bg.bottom())
         gradient.setColorAt(0.0, bg1)
         gradient.setColorAt(1.0, bg2)
         painter.fillPath(path, gradient)
@@ -318,19 +352,19 @@ class DockPanel(QWidget):
             bar_color.setAlpha(int(150 * progress))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(bar_color)
-            if self._window.side in ("bottom", "top"):
-                width = min(rect.width() * 0.5, 160.0)
+            if horizontal:
+                width = min(bg.width() * 0.5, 160.0)
                 bar = QRectF(
-                    rect.center().x() - width / 2,
-                    rect.center().y() - 1.5,
+                    bg.center().x() - width / 2,
+                    bg.center().y() - 1.5,
                     width,
                     3.0,
                 )
             else:
-                height = min(rect.height() * 0.5, 160.0)
+                height = min(bg.height() * 0.5, 160.0)
                 bar = QRectF(
-                    rect.center().x() - 1.5,
-                    rect.center().y() - height / 2,
+                    bg.center().x() - 1.5,
+                    bg.center().y() - height / 2,
                     3.0,
                     height,
                 )

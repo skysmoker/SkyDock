@@ -10,6 +10,7 @@ from pathlib import Path
 from PyQt6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
+    QRect,
     Qt,
     QTimer,
     pyqtProperty,
@@ -80,6 +81,7 @@ class DockWindow(QWidget):
         self._scroll_start = 0
         self._reposition_pending = False
         self._tooltip = DockTooltip()
+        self._settings_dialog = None
 
         self._build_layout()
         self.apply_theme()
@@ -117,11 +119,6 @@ class DockWindow(QWidget):
         outer.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         self.panel = DockPanel(self)
-        shadow = QGraphicsDropShadowEffect(self.panel)
-        shadow.setBlurRadius(38)
-        shadow.setOffset(0, 10)
-        shadow.setColor(QColor(0, 0, 0, 160))
-        self.panel.setGraphicsEffect(shadow)
         outer.addWidget(self.panel)
 
         self._items_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
@@ -237,6 +234,9 @@ class DockWindow(QWidget):
         self._overflow_hidden = set()
 
         icon_size = int(self.config.get("icon_size", 48))
+        base_item = icon_size + 16
+        max_item = int(icon_size * self.magnification) + 16
+        self._items_layout.setSpacing(ITEM_SPACING - (max_item - base_item))
         self._arrow_back = DockItem(self, "arrow_back", icon_size=icon_size)
         self._arrow_back.clicked.connect(lambda _: self._scroll_by(-1))
         self._items_layout.addWidget(self._arrow_back)
@@ -444,20 +444,22 @@ class DockWindow(QWidget):
         if not text:
             return
         self._tooltip.show_text(text, self.colors)
-        geo = item.geometry()
-        top_left = item.mapToGlobal(geo.topLeft())
+        icon = item.icon_rect()
+        geo = QRect(
+            item.mapToGlobal(icon.topLeft().toPoint()), icon.size().toSize()
+        )
         width = self._tooltip.width()
         height = self._tooltip.height()
-        center_x = top_left.x() + geo.width() // 2
-        center_y = top_left.y() + geo.height() // 2
+        center_x = geo.center().x()
+        center_y = geo.center().y()
         if self.side == "bottom":
-            x, y = center_x - width // 2, top_left.y() - height - 8
+            x, y = center_x - width // 2, geo.top() - height - 8
         elif self.side == "top":
-            x, y = center_x - width // 2, top_left.y() + geo.height() + 8
+            x, y = center_x - width // 2, geo.bottom() + 8
         elif self.side == "left":
-            x, y = top_left.x() + geo.width() + 8, center_y - height // 2
+            x, y = geo.right() + 8, center_y - height // 2
         else:
-            x, y = top_left.x() - width - 8, center_y - height // 2
+            x, y = geo.left() - width - 8, center_y - height // 2
         self._tooltip.move(x, y)
 
     # --- перетаскивание ---------------------------------------------------
@@ -849,21 +851,27 @@ class DockWindow(QWidget):
         self._paused = True
         try:
             dialog = SettingsDialog(self.config, self)
+            self._settings_dialog = dialog
             dialog.changed.connect(self._on_settings_changed)
             dialog.check_updates.connect(
                 lambda: self._start_update_check(silent=False)
             )
+            dialog.adjustSize()
+            dialog.position_away_from_dock()
             dialog.exec()
         finally:
+            self._settings_dialog = None
             self._paused = False
             self._apps_signature = None
-            self._schedule_collapse()
             self._schedule_collapse()
 
     def _on_settings_changed(self) -> None:
         self.apply_theme()
         self._apply_orientation()
         self._refresh_apps(force=True)
+        self.reposition()
+        if self._settings_dialog is not None:
+            self._settings_dialog.position_away_from_dock(only_if_needed=True)
         if self.config.get("auto_collapse", True):
             self._schedule_collapse(200)
         else:

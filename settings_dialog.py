@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QSpinBox,
@@ -111,10 +113,13 @@ class SettingsDialog(QDialog):
     def __init__(self, config: cfg_mod.Config, parent=None) -> None:
         super().__init__(parent)
         self.config = config
+        self.backup_config = dict(config.data)
         self.setWindowTitle("Настройки SkyDock")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.setMinimumWidth(420)
         self._build()
         self._load_values()
+        self.position_away_from_dock()
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
@@ -172,9 +177,16 @@ class SettingsDialog(QDialog):
         footer.setStyleSheet("font-size: 11px;")
         layout.addWidget(footer)
 
-        close_button = QPushButton("Закрыть")
-        close_button.clicked.connect(self.accept)
-        layout.addWidget(close_button)
+        buttons = QHBoxLayout()
+        cancel_button = QPushButton("Отмена")
+        cancel_button.clicked.connect(self.reject)
+        save_button = QPushButton("Сохранить")
+        save_button.setDefault(True)
+        save_button.clicked.connect(self._save_and_close)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(save_button)
+        layout.addLayout(buttons)
 
         self.monitor_combo.currentIndexChanged.connect(self._apply)
         self.side_combo.currentIndexChanged.connect(self._apply)
@@ -263,23 +275,74 @@ class SettingsDialog(QDialog):
             win_utils.set_autostart(enabled)
         except OSError:
             return
-        self.config.set("autostart", enabled)
+        self.config.set("autostart", enabled, save=False)
 
     def _toggle_autoupdate(self, state: int) -> None:
-        self.config.set("autoupdate", bool(state))
+        self.config.set("autoupdate", bool(state), save=False)
 
     def _request_update_check(self) -> None:
+        self.config.save()
         self.accept()
         self.check_updates.emit()
 
+    def _save_and_close(self) -> None:
+        self.config.save()
+        self.accept()
+
+    def reject(self) -> None:
+        self._rollback()
+        super().reject()
+
+    def _rollback(self) -> None:
+        autostart_backup = bool(self.backup_config.get("autostart", False))
+        self.config.data = dict(self.backup_config)
+        if autostart_backup != win_utils.is_autostart_enabled():
+            try:
+                win_utils.set_autostart(autostart_backup)
+            except OSError:
+                pass
+        self.changed.emit()
+
+    def position_away_from_dock(self, only_if_needed: bool = False) -> None:
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        self.adjustSize()
+        width, height = self.width(), self.height()
+        x = available.x() + (available.width() - width) // 2
+        y = available.y() + (available.height() - height) // 2
+        dock = self.parent()
+        if dock is not None and hasattr(dock, "geometry"):
+            dock_rect = dock.geometry()
+            gap = 24
+            candidate = QRect(x, y, width, height)
+            blocked = dock_rect.adjusted(-gap, -gap, gap, gap)
+            if blocked.intersects(candidate):
+                side = getattr(dock, "side", "bottom")
+                if side == "bottom":
+                    y = dock_rect.top() - height - gap
+                elif side == "top":
+                    y = dock_rect.bottom() + gap
+                elif side == "left":
+                    x = dock_rect.right() + gap
+                else:
+                    x = dock_rect.left() - width - gap
+                x = max(available.left(), min(x, available.right() - width))
+                y = max(available.top(), min(y, available.bottom() - height))
+            elif only_if_needed:
+                return
+        self.move(int(x), int(y))
+
     def _apply(self) -> None:
-        self.config.set("monitor", int(self.monitor_combo.currentData() or 0))
-        self.config.set("side", self.side_combo.currentData() or "bottom")
-        self.config.set("offset", int(self.offset_spin.value()))
-        self.config.set("icon_size", int(self.icon_spin.value()))
-        self.config.set("magnification", float(self.magnification_spin.value()))
-        self.config.set("max_length", int(self.max_length_spin.value()))
-        self.config.set("auto_collapse", bool(self.auto_collapse_check.isChecked()))
-        self.config.set("hide_fullscreen", bool(self.hide_fullscreen_check.isChecked()))
-        self.config.set("theme", self.theme_combo.currentData() or "system")
+        self.config.set("monitor", int(self.monitor_combo.currentData() or 0), save=False)
+        self.config.set("side", self.side_combo.currentData() or "bottom", save=False)
+        self.config.set("offset", int(self.offset_spin.value()), save=False)
+        self.config.set("icon_size", int(self.icon_spin.value()), save=False)
+        self.config.set("magnification", float(self.magnification_spin.value()), save=False)
+        self.config.set("max_length", int(self.max_length_spin.value()), save=False)
+        self.config.set("auto_collapse", bool(self.auto_collapse_check.isChecked()), save=False)
+        self.config.set("hide_fullscreen", bool(self.hide_fullscreen_check.isChecked()), save=False)
+        self.config.set("theme", self.theme_combo.currentData() or "system", save=False)
+        self.setStyleSheet(_qss(self._effective_theme() == "dark"))
         self.changed.emit()
