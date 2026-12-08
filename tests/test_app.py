@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -130,6 +131,21 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result["version"], "1.2.0")
         self.assertEqual(result["url"], "https://example.com/SkyDock.exe")
+        self.assertEqual(result["exe_url"], "https://example.com/SkyDock.exe")
+
+    def test_prefers_zip_but_exposes_exe(self):
+        payload = {
+            "tag_name": "v1.1.0",
+            "assets": [
+                {"name": "SkyDock.exe", "browser_download_url": "https://e/SkyDock.exe"},
+                {"name": "SkyDock-1.1.0-win64.zip",
+                 "browser_download_url": "https://e/SkyDock.zip"},
+            ],
+        }
+        with patched_client(FakeClient(response=FakeResponse(200, payload))):
+            result = updater.check_for_update("x/y", "1.0.0")
+        self.assertTrue(result["url"].endswith(".zip"))
+        self.assertTrue(result["exe_url"].endswith(".exe"))
 
     def test_download_empty(self):
         target = Path(tempfile.gettempdir()) / "SkyDock-update.exe"
@@ -165,6 +181,28 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(f"PID eq {os.getpid()}", text)
         self.assertIn(str(current), text)
         self.assertIn("Unblock-File", text)
+        popen.assert_called_once()
+
+    def test_apply_zip_update_script(self):
+        context = tempfile.mkdtemp()
+        archive = Path(context) / "SkyDock-update.zip"
+        archive.write_bytes(b"PK")
+        current = Path(context) / "SkyDock" / "SkyDock.exe"
+        current.parent.mkdir()
+        current.write_bytes(b"MZ")
+        with (
+            patch.object(updater.sys, "frozen", True, create=True),
+            patch.object(updater.sys, "executable", str(current)),
+            patch.object(updater.tempfile, "gettempdir", return_value=context),
+            patch.object(updater.subprocess, "Popen") as popen,
+        ):
+            started = updater.apply_update(archive)
+        self.assertTrue(started)
+        text = (Path(context) / "skydock_update.bat").read_text(encoding="utf-8")
+        self.assertIn("Expand-Archive", text)
+        self.assertIn("xcopy /y /e", text)
+        self.assertIn("SkyDock\\SkyDock.exe", text)
+        self.assertIn(f"PID eq {os.getpid()}", text)
         popen.assert_called_once()
 
     def test_apply_update_requires_frozen(self):
@@ -218,7 +256,6 @@ class SmokeTests(unittest.TestCase):
         config.set("autoupdate", False)
         config.set("theme", "dark")
         with (
-            patch.object(win_utils, "group_windows", return_value=[]),
             patch.object(config_module, "icons_cache_dir", return_value=cache),
             patch.object(win_utils, "is_autostart_enabled", return_value=False),
             patch.object(win_utils, "is_fullscreen_foreground", return_value=False),
@@ -226,12 +263,121 @@ class SmokeTests(unittest.TestCase):
             window = DockWindow(config)
             window.show()
             self.app.processEvents()
-            self.assertTrue(window.items)
+            kinds = [item.kind for item in window.items]
+            # Стартовое состояние: только служебные кнопки, без приложений.
+            self.assertNotIn("app", kinds)
+            self.assertIn("settings", kinds)
+            self.assertIn("add", kinds)
             self.assertIsNotNone(window._arrow_back)
             dialog = SettingsDialog(config)
             self.assertEqual(dialog.side_combo.count(), 4)
             self.assertTrue(dialog.update_button.isEnabled())
             dialog.close()
+            window.close()
+
+    def test_panel_starts_empty_with_add_and_settings(self):
+        import config as config_module
+        import win_utils
+        from dock_window import DockWindow
+
+        context = tempfile.mkdtemp()
+        cache = Path(context) / "icons_cache"
+        cache.mkdir()
+        config = config_module.Config(Path(context) / "config.json")
+        config.set("autoupdate", False)
+        with (
+            patch.object(config_module, "icons_cache_dir", return_value=cache),
+            patch.object(win_utils, "is_fullscreen_foreground", return_value=False),
+        ):
+            window = DockWindow(config)
+            self.assertEqual(window._collect_entries(), [])
+            window.close()
+
+    def test_added_items_persist_and_are_not_running(self):
+        import config as config_module
+        from dock_window import DockWindow
+
+        context = tempfile.mkdtemp()
+        cache = Path(context) / "icons_cache"
+        cache.mkdir()
+        path = config_module.Config(Path(context) / "config.json")
+        with patch.object(config_module, "icons_cache_dir", return_value=cache):
+            window = DockWindow(path)
+            window._add_path(r"C:\Windows\System32\notepad.exe")
+            self.assertTrue(any("notepad" in pin["path"].lower()
+                                for pin in path.pinned))
+            entries = window._collect_entries()
+            self.assertEqual(len(entries), 1)
+            self.assertFalse(entries[0]["running"])  # без запуска из панели
+            window.close()
+
+        reloaded = config_module.Config(Path(context) / "config.json")
+        self.assertEqual(len(reloaded.pinned), 1)
+
+    def test_status_running_only_for_panel_launches(self):
+        import config as config_module
+        import win_utils
+        from dock_window import DockWindow
+
+        context = tempfile.mkdtemp()
+        cache = Path(context) / "icons_cache"
+        cache.mkdir()
+        config = config_module.Config(Path(context) / "config.json")
+        config.set("autoupdate", False)
+        with (
+            patch.object(config_module, "icons_cache_dir", return_value=cache),
+            patch.object(win_utils, "is_fullscreen_foreground", return_value=False),
+            patch.object(win_utils, "visible_windows_of_pid", return_value=[]),
+            patch("psutil.pid_exists", return_value=True),
+            patch("psutil.Process", create=True) as process_cls,
+            patch.object(DockWindow, "_launch", return_value=4242),
+        ):
+            process_cls.return_value.create_time.return_value = time.time()
+            window = DockWindow(config)
+            window._add_path(r"C:\fake\app.exe")
+            entry = window._collect_entries()[0]
+            self.assertFalse(entry["running"])
+
+            # Запуск из SkyDock: элемент становится «запущено».
+            item = window._app_items[0]
+            window._on_item_clicked(item)
+            entry = window._collect_entries()[0]
+            self.assertTrue(entry["running"])
+
+            # Процесс завершился: статус снимается.
+            with patch("psutil.pid_exists", return_value=False):
+                entry = window._collect_entries()[0]
+                self.assertFalse(entry["running"])
+
+            # Чужие запуски (не из панели) статус не ставят.
+            window._record_launch("c:\\other\\app.exe", [123], time.time())
+            entry = window._collect_entries()[0]
+            self.assertFalse(entry["running"])
+            window.close()
+
+    def test_remove_item_clears_state(self):
+        import config as config_module
+        import win_utils
+        from dock_window import DockWindow
+
+        context = tempfile.mkdtemp()
+        cache = Path(context) / "icons_cache"
+        cache.mkdir()
+        config = config_module.Config(Path(context) / "config.json")
+        config.set("autoupdate", False)
+        with (
+            patch.object(config_module, "icons_cache_dir", return_value=cache),
+            patch.object(win_utils, "is_fullscreen_foreground", return_value=False),
+            patch("psutil.pid_exists", return_value=True),
+            patch.object(DockWindow, "_launch", return_value=777),
+        ):
+            window = DockWindow(config)
+            window._add_path(r"C:\fake\app.exe")
+            window._on_item_clicked(window._app_items[0])
+            payload = window._collect_entries()[0]
+            window._remove_item(payload)
+            self.assertEqual(config.pinned, [])
+            self.assertEqual(window._launches, {})
             window.close()
 
 

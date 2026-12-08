@@ -1,4 +1,4 @@
-"""Главное окно дока: приложения, анимации, перетаскивание, переполнение."""
+"""Главное окно дока: элементы пользователя, анимации, перетаскивание, переполнение."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
+
 from PyQt6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
@@ -16,12 +18,11 @@ from PyQt6.QtCore import (
     QTimer,
     pyqtProperty,
 )
-from PyQt6.QtGui import QColor, QCursor, QPixmap
+from PyQt6.QtGui import QCursor, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QFileDialog,
-    QGraphicsDropShadowEffect,
     QLayout,
     QMenu,
     QMessageBox,
@@ -59,7 +60,6 @@ class DockWindow(QWidget):
             | Qt.WindowType.Tool,
         )
         self.config = config
-        self.own_pid = os.getpid()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowTitle("SkyDock")
@@ -73,6 +73,9 @@ class DockWindow(QWidget):
         self._pixmap_cache: dict[str, QPixmap] = {}
         self._apps_signature: tuple | None = None
         self._paused = False
+        # Запуски только из самой панели: {ключ элемента: [{"pid", "started"}]}.
+        self._launches: dict[str, list[dict]] = {}
+        self._load_launches()
 
         self._collapse = 0.0
         self._collapse_anim: QPropertyAnimation | None = None
@@ -94,7 +97,7 @@ class DockWindow(QWidget):
 
         self._apps_timer = QTimer(self)
         self._apps_timer.timeout.connect(self._refresh_apps)
-        self._apps_timer.start(400)
+        self._apps_timer.start(1000)
 
         self._visibility_timer = QTimer(self)
         self._visibility_timer.timeout.connect(self._poll_visibility)
@@ -140,51 +143,116 @@ class DockWindow(QWidget):
     def magnification(self) -> float:
         return float(self.config.get("magnification", 1.65))
 
-    def _is_pinned(self, key: str) -> bool:
-        for pin in self.config.pinned:
-            if (pin.get("app_id") or pin.get("path", "").lower()) == key:
-                return True
-        return False
+    def _entry_key(self, pin: dict) -> str:
+        return str(
+            pin.get("id")
+            or pin.get("app_id")
+            or pin.get("path", "").lower()
+        )
 
     # --- приложения ------------------------------------------------------
-    def _collect_entries(self) -> list[dict]:
-        groups = {g["key"]: g for g in win_utils.group_windows(self.own_pid)}
-        entries: list[dict] = []
-        used: set[str] = set()
-        for pin in self.config.pinned:
-            key = pin.get("app_id") or pin.get("path", "").lower()
-            group = groups.get(key)
-            path = pin.get("path") or (group["exe"] if group else "")
-            name = pin.get("name") or (
-                group["name"] if group
-                else os.path.splitext(os.path.basename(path))[0]
-            )
-            entries.append(
-                {
-                    "key": key,
-                    "name": name or "Приложение",
-                    "path": path,
-                    "app_id": pin.get("app_id") or (group["app_id"] if group else ""),
-                    "running": group is not None,
-                    "active": bool(group and group["active"]),
-                    "windows": group["windows"] if group else [],
-                    "icon_source": path,
-                }
-            )
-            used.add(key)
-        for key, group in groups.items():
-            if key in used:
+    def _load_launches(self) -> None:
+        """Восстановить привязанные pid из конфига (с защитой от переиспользования pid)."""
+        stored = self.config.get("launches") or {}
+        if not isinstance(stored, dict):
+            return
+        for key, records in stored.items():
+            valid: list[dict] = []
+            for record in records if isinstance(records, list) else []:
+                pid, started = record.get("pid"), record.get("started")
+                if not pid or started is None:
+                    continue
+                if psutil.pid_exists(int(pid)) and (
+                    win_utils.process_create_time(int(pid)) or 0
+                ) >= float(started) - 1:
+                    valid.append({"pid": int(pid), "started": float(started)})
+            if valid:
+                self._launches[key] = valid
+
+    def _save_launches(self) -> None:
+        self.config.set("launches", self._launches, save=False)
+        self.config.save()
+
+    def _record_launch(self, key: str, pids: list[int], started: float) -> None:
+        """Запомнить процессы, запущенные именно из этого элемента панели."""
+        records = [
+            record
+            for record in self._launches.get(key, [])
+            if psutil.pid_exists(record["pid"])
+        ]
+        known = {record["pid"] for record in records}
+        records += [
+            {"pid": int(pid), "started": started}
+            for pid in pids
+            if pid and pid not in known
+        ]
+        if records:
+            self._launches[key] = records
+        else:
+            self._launches.pop(key, None)
+        self._save_launches()
+
+    def _running_records(self, key: str) -> list[dict]:
+        """Живые pid, запущенные из этого элемента; мёртвые убираются."""
+        records = self._launches.get(key)
+        if not records:
+            return []
+        alive = [
+            record for record in records if psutil.pid_exists(record["pid"])
+        ]
+        if len(alive) != len(records):
+            if alive:
+                self._launches[key] = alive
+            else:
+                self._launches.pop(key, None)
+            self._save_launches()
+        return alive
+
+    def _windows_for_records(self, records: list[dict]) -> list[dict]:
+        """Окна только своих процессов (сохранённые pid и их прямые потомки)."""
+        windows: list[dict] = []
+        seen: set[int] = set()
+        for record in records:
+            if not psutil.pid_exists(record["pid"]):
                 continue
+            pids = [record["pid"]]
+            try:  # лаунчеры и редиректоры создают окно в дочернем процессе
+                pids += [child.pid for child in psutil.Process(record["pid"]).children()]
+            except (psutil.Error, OSError):
+                pass
+            for pid in pids:
+                if pid in seen or not psutil.pid_exists(pid):
+                    continue
+                seen.add(pid)
+                for window in win_utils.visible_windows_of_pid(pid):
+                    window["pid"] = pid
+                    windows.append(window)
+        return windows
+
+    def _collect_entries(self) -> list[dict]:
+        """Только добавленные пользователем элементы; статус — по запускам из панели."""
+        entries: list[dict] = []
+        for pin in self.config.pinned:
+            key = self._entry_key(pin)
+            if not key:
+                continue
+            path = pin.get("path") or ""
+            app_id = pin.get("app_id") or ""
+            records = self._running_records(key)
+            windows = self._windows_for_records(records) if records else []
             entries.append(
                 {
                     "key": key,
-                    "name": group["name"],
-                    "path": group["exe"],
-                    "app_id": group["app_id"],
-                    "running": True,
-                    "active": group["active"],
-                    "windows": group["windows"],
-                    "icon_source": group["exe"],
+                    "name": pin.get("name")
+                    or os.path.splitext(os.path.basename(path))[0]
+                    or app_id.split("!")[0].split(".")[-1]
+                    or "Приложение",
+                    "path": path,
+                    "app_id": app_id,
+                    "running": bool(records),
+                    "active": any(window["active"] for window in windows),
+                    "windows": windows,
+                    "icon_source": pin.get("icon_source") or path,
                 }
             )
         order = {k: i for i, k in enumerate(self.config.get("order") or [])}
@@ -192,7 +260,7 @@ class DockWindow(QWidget):
         def _sort(entry: dict) -> tuple:
             if entry["key"] in order:
                 return (0, order[entry["key"]], entry["name"].lower())
-            return (1 if self._is_pinned(entry["key"]) else 2, 0, entry["name"].lower())
+            return (1, 0, entry["name"].lower())
 
         entries.sort(key=_sort)
         return entries
@@ -204,7 +272,10 @@ class DockWindow(QWidget):
         signature = tuple(
             (e["key"], e["name"], e["running"], e["active"], len(e["windows"]))
             for e in entries
-        ) + tuple(pin.get("path", "") for pin in self.config.pinned)
+        ) + tuple(
+            f"{pin.get('name', '')}|{pin.get('path', '')}|{pin.get('app_id', '')}"
+            for pin in self.config.pinned
+        )
         if not force and signature == self._apps_signature:
             return
         self._apps_signature = signature
@@ -514,23 +585,109 @@ class DockWindow(QWidget):
         self._refresh_apps(force=True)
 
     # --- действия с приложениями ----------------------------------------
-    def _launch(self, payload: dict) -> None:
-        path = payload.get("path") or payload.get("exe") or ""
-        if not path:
-            return
-        try:
+    def _launch(self, payload: dict) -> int | None:
+        """Запустить элемент панели; вернуть pid, если он известен сразу."""
+        path = payload.get("path") or ""
+        app_id = payload.get("app_id") or ""
+        if path:
             if path.lower().endswith(".lnk"):
-                os.startfile(path)  # noqa: S606
-            else:
-                subprocess.Popen([path], cwd=os.path.dirname(path) or None)
-        except OSError:
-            pass
+                try:
+                    os.startfile(path)  # noqa: S606
+                except OSError:
+                    return None
+                return None
+            try:
+                return subprocess.Popen(
+                    [path], cwd=os.path.dirname(path) or None
+                ).pid
+            except OSError:
+                return None
+        if app_id:
+            # UWP-запись из старого конфига: запуск через shell:AppsFolder.
+            try:
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+            except OSError:
+                return None
+        return None
+
+    def _tracked_exe(self, path: str) -> str:
+        """Для .lnk — целевой exe, иначе сам путь."""
+        if path.lower().endswith(".lnk"):
+            return app_icons.resolve_shortcut(path)
+        return path
+
+    def _new_pids(
+        self, exe: str, app_id: str, started: float, name_fallback: bool = False
+    ) -> list[int]:
+        """Pid процессов, созданных после started, т.е. только своих запусков.
+
+        name_fallback нужен для .lnk: в Windows 11 System32-заглушки UWP-приложений
+        перенаправляют в WindowsApps, где путь exe отличается от цели ярлыка.
+        """
+        target = os.path.normcase(exe)
+        wanted_name = os.path.basename(target).lower()
+        found: list[int] = []
+        for process in psutil.process_iter(["pid", "name", "exe", "create_time"]):
+            try:
+                if (process.info["create_time"] or 0) < started - 0.5:
+                    continue
+                pid = int(process.info["pid"])
+                path = process.info["exe"]
+                if target:
+                    if path and os.path.normcase(path) == target:
+                        found.append(pid)
+                    elif name_fallback and (process.info["name"] or "").lower() == (
+                        wanted_name
+                    ):
+                        found.append(pid)
+                elif app_id and win_utils.get_app_user_model_id(pid).lower() == (
+                    app_id.lower()
+                ):
+                    found.append(pid)
+            except (psutil.Error, OSError):
+                continue
+        return found
+
+    def _launch_and_track(self, payload: dict) -> None:
+        """Запуск из панели: статус «запущено» ставится только по этому процессу."""
+        started = time.time()
+        pid = self._launch(payload)
+        self._record_launch(payload["key"], [pid] if pid else [], started)
+        self._apps_signature = None
+        self._refresh_apps(force=True)
+        # .lnk и UWP раскрывают pid асинхронно — уточняем отложенной проверкой.
+        QTimer.singleShot(600, lambda: self._track_extra_pids(payload, started))
+        QTimer.singleShot(3000, lambda: self._track_extra_pids(payload, started))
+
+    def _track_extra_pids(self, payload: dict, started: float) -> None:
+        key = payload["key"]
+        known = {record["pid"] for record in self._launches.get(key, [])}
+        pids = self._new_pids(
+            self._tracked_exe(payload.get("path") or ""),
+            payload.get("app_id") or "",
+            started,
+            (payload.get("path") or "").lower().endswith(".lnk"),
+        )
+        for record in self._launches.get(key, []):
+            try:  # потомки своего запуска тоже считаются запуском из панели
+                pids += [child.pid for child in psutil.Process(record["pid"]).children()]
+            except (psutil.Error, OSError):
+                continue
+        extra = [
+            {"pid": pid, "started": started} for pid in pids if pid not in known
+        ]
+        if not extra:
+            return
+        self._launches[key] = self._launches.get(key, []) + extra
+        self._save_launches()
+        self._apps_signature = None
+        self._refresh_apps(force=True)
 
     def _on_item_clicked(self, item: DockItem) -> None:
         payload = item.payload
         windows = payload.get("windows") or []
-        if not windows:
-            self._launch(payload)
+        if not payload.get("running"):
+            self._launch_and_track(payload)
             return
         if payload.get("active"):
             for window in windows:
@@ -539,7 +696,8 @@ class DockWindow(QWidget):
         if len(windows) > 1:
             self._show_windows_menu(windows, item)
             return
-        win_utils.activate_window(windows[0]["hwnd"])
+        if windows:
+            win_utils.activate_window(windows[0]["hwnd"])
 
     def _show_windows_menu(self, windows: list[dict], item: DockItem) -> None:
         self._paused = True
@@ -571,38 +729,28 @@ class DockWindow(QWidget):
                 )
             else:
                 run = menu.addAction("Запустить")
-                run.triggered.connect(lambda: self._launch(payload))
-            menu.addSeparator()
-            pinned = self._is_pinned(payload["key"])
-            pin_action = menu.addAction("Открепить" if pinned else "Закрепить на панели")
-            pin_action.triggered.connect(lambda: self._toggle_pin(payload))
+                run.triggered.connect(lambda: self._launch_and_track(payload))
             if payload.get("running"):
-                menu.addSeparator()
                 close_action = menu.addAction("Закрыть окно")
                 close_action.triggered.connect(lambda: self._close_group(payload))
+            menu.addSeparator()
+            remove_action = menu.addAction("Убрать с панели")
+            remove_action.triggered.connect(lambda: self._remove_item(payload))
             menu.exec(position)
         finally:
             self._paused = False
             self._apps_signature = None
             self._schedule_collapse()
 
-    def _toggle_pin(self, payload: dict) -> None:
+    def _remove_item(self, payload: dict) -> None:
         key = payload["key"]
-        if self._is_pinned(key):
-            self.config.pinned = [
-                pin
-                for pin in self.config.pinned
-                if (pin.get("app_id") or pin.get("path", "").lower()) != key
-            ]
-        else:
-            self.config.pinned.append(
-                {
-                    "name": payload["name"],
-                    "path": payload.get("path") or "",
-                    "app_id": payload.get("app_id") or "",
-                }
-            )
+        self.config.pinned = [
+            pin for pin in self.config.pinned if self._entry_key(pin) != key
+        ]
+        self._launches.pop(key, None)
+        self._save_launches()
         self.config.save()
+        self._apps_signature = None
         self._refresh_apps(force=True)
 
     def _close_group(self, payload: dict) -> None:
@@ -613,11 +761,12 @@ class DockWindow(QWidget):
         if not path:
             return
         key = path.lower()
-        if any(pin.get("path", "").lower() == key for pin in self.config.pinned):
+        if any(self._entry_key(pin) == key for pin in self.config.pinned):
             return
         name = os.path.splitext(os.path.basename(path))[0]
         self.config.pinned.append({"name": name, "path": path, "app_id": ""})
         self.config.save()
+        self._apps_signature = None
         self._refresh_apps(force=True)
 
     def _on_add_clicked(self, _item: DockItem) -> None:

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
 from pathlib import Path
 
 APP_NAME = "SkyDock"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 APP_USER_MODEL_ID = "SkySmoker.SkyDock"
 AUTHOR = "Иван Черкез (@SkySmoker)"
 COPYRIGHT = "© Иван Черкез (@SkySmoker), 2025"
@@ -24,7 +25,8 @@ DEFAULTS: dict = {
     "theme": "system",         # dark | light | system
     "max_length": 0,           # 0 — авто (доля экрана), иначе px
     "opacity": 0.78,
-    "pinned": [],              # [{name, path, app_id?}]
+    "pinned": [],              # [{name, path, app_id?, id?}]
+    "launches": {},            # {ключ элемента: [{pid, started}]} — запуски из панели
     "auto_collapse": True,     # сжиматься в тонкую плашку
     "autostart": False,
     "autoupdate": True,
@@ -55,7 +57,7 @@ class Config:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or config_path()
-        self.data: dict = dict(DEFAULTS)
+        self.data: dict = copy.deepcopy(DEFAULTS)
         self.load()
         if not self.path.exists():
             self.save()

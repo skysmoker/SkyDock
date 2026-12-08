@@ -1,9 +1,8 @@
-"""Системные функции Windows: тема, автозапуск, окна, процессы, управление."""
+"""Системные функции Windows: тема, автозапуск, окна и процессы, управление окнами."""
 
 from __future__ import annotations
 
 import ctypes
-import os
 import sys
 from ctypes import wintypes
 
@@ -19,16 +18,6 @@ AUTOSTART_NAME = "SkyDock"
 PERSONALIZE_KEY = (
     r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 )
-
-_EXCLUDED_CLASSES = {
-    "Progman",
-    "WorkerW",
-    "Shell_TrayWnd",
-    "Shell_SecondaryTrayWnd",
-    "DV2ControlHost",
-}
-_EXE_CACHE: dict[int, str] = {}
-_DWMWA_CLOAKED = 14
 
 
 # --- тема и автозапуск -----------------------------------------------------
@@ -71,23 +60,12 @@ def set_autostart(enabled: bool) -> None:
 
 
 # --- процессы и окна -------------------------------------------------------
-def _is_cloaked(hwnd: int) -> bool:
-    value = wintypes.DWORD(0)
-    result = ctypes.windll.dwmapi.DwmGetWindowAttribute(
-        wintypes.HWND(hwnd), _DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value)
-    )
-    return result == 0 and value.value != 0
-
-
-def process_exe(pid: int) -> str:
-    if pid in _EXE_CACHE:
-        return _EXE_CACHE[pid]
+def process_create_time(pid: int) -> float | None:
+    """Время запуска процесса (для проверки, что pid не был переиспользован)."""
     try:
-        exe = psutil.Process(pid).exe()
+        return float(psutil.Process(pid).create_time())
     except (psutil.Error, OSError):
-        exe = ""
-    _EXE_CACHE[pid] = exe
-    return exe
+        return None
 
 
 def get_app_user_model_id(pid: int) -> str:
@@ -108,91 +86,34 @@ def get_app_user_model_id(pid: int) -> str:
         win32api.CloseHandle(handle)
 
 
-def _display_name(exe: str, app_id: str, title: str) -> str:
-    base = os.path.basename(exe).lower()
-    if exe and base not in ("applicationframehost.exe", "explorer.exe"):
-        stem = os.path.splitext(os.path.basename(exe))[0]
-        return stem[:1].upper() + stem[1:]
-    if app_id:
-        core = app_id.split("!")[0].split(".")[-1]
-        if core:
-            return core
-    return (title.split(" - ")[0] or title)[:40]
-
-
-def collect_windows(own_pid: int | None = None) -> list[dict]:
-    """Видимые окна верхнего уровня, сгруппированные по приложению."""
-    windows: list[dict] = []
+def visible_windows_of_pid(pid: int) -> list[dict]:
+    """Видимые окна одного процесса — только его, без обхода окон Windows."""
+    if pid <= 0:
+        return []
+    try:
+        threads = [thread.id for thread in psutil.Process(pid).threads()]
+    except (psutil.Error, OSError):
+        return []
     foreground = win32gui.GetForegroundWindow()
+    found: list[dict] = []
 
     def _enum(hwnd, _param):
         if not win32gui.IsWindowVisible(hwnd):
             return True
         if win32gui.GetWindowTextLength(hwnd) == 0:
             return True
-        ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-        if ex_style & win32con.WS_EX_TOOLWINDOW:
+        if win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOOLWINDOW:
             return True
-        if win32gui.GetClassName(hwnd) in _EXCLUDED_CLASSES:
-            return True
-        if _is_cloaked(hwnd):
-            return True
-        try:
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        except win32gui.error:
-            return True
-        if not pid or pid == own_pid:
-            return True
-        exe = process_exe(pid)
-        app_id = ""
-        if os.path.basename(exe).lower() == "applicationframehost.exe":
-            app_id = get_app_user_model_id(pid)
-        key = app_id or exe.lower() or f"pid:{pid}"
-        if not exe and not app_id:
-            return True
-        title = win32gui.GetWindowText(hwnd)
-        windows.append(
-            {
-                "hwnd": hwnd,
-                "title": title,
-                "pid": pid,
-                "exe": exe,
-                "app_id": app_id,
-                "key": key,
-                "name": _display_name(exe, app_id, title),
-                "active": hwnd == foreground,
-            }
-        )
+        found.append({"hwnd": hwnd, "title": win32gui.GetWindowText(hwnd),
+                      "active": hwnd == foreground})
         return True
 
-    win32gui.EnumWindows(_enum, None)
-    return windows
-
-
-def group_windows(own_pid: int | None = None) -> list[dict]:
-    """Сгруппировать окна по ключу приложения, сохраняя порядок появления."""
-    groups: dict[str, dict] = {}
-    for window in collect_windows(own_pid):
-        group = groups.get(window["key"])
-        if group is None:
-            group = {
-                "key": window["key"],
-                "name": window["name"],
-                "exe": window["exe"],
-                "app_id": window["app_id"],
-                "windows": [],
-                "active": False,
-            }
-            groups[window["key"]] = group
-        group["windows"].append(window)
-        group["active"] = group["active"] or window["active"]
-        if window["active"]:
-            group["name"] = window["name"]
-    return list(groups.values())
-
-
-def foreground_hwnd() -> int:
-    return win32gui.GetForegroundWindow()
+    for thread_id in threads:
+        try:
+            win32gui.EnumThreadWindows(thread_id, _enum, None)
+        except win32gui.error:
+            continue
+    return found
 
 
 def _force_foreground(hwnd: int) -> None:

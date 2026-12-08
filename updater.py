@@ -119,8 +119,16 @@ def check_for_update(repo: str, current: str, token: str = "") -> dict | None:
         "version": latest.lstrip("vV"),
         "url": asset["browser_download_url"],
         "name": asset.get("name") or "SkyDock-update.exe",
+        "exe_url": _asset_url(assets, ".exe"),
         "notes": data.get("body") or "",
     }
+
+
+def _asset_url(assets: list, suffix: str) -> str:
+    for candidate in assets:
+        if str(candidate.get("name", "")).lower().endswith(suffix):
+            return str(candidate.get("browser_download_url") or "")
+    return ""
 
 
 def remove_zone_identifier(path: Path) -> None:
@@ -166,12 +174,14 @@ def _apply_zip_update(archive: Path) -> bool:
     destination = current.parent
     pid = os.getpid()
     bat = Path(tempfile.gettempdir()) / "skydock_update.bat"
+    # Архив может содержать файлы и в корне, и во вложенной папке SkyDock/.
     script = (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         f'set "ZIP={archive}"\r\n'
         f'set "DEST={destination}"\r\n'
         f'set "EXE={current}"\r\n'
+        f'set "UNPACK={archive.parent / "skydock_unpack"}"\r\n'
         ":wait\r\n"
         f'tasklist /FI "PID eq {pid}" /NH 2>nul | find "{pid}" >nul\r\n'
         "if not errorlevel 1 (\r\n"
@@ -179,13 +189,18 @@ def _apply_zip_update(archive: Path) -> bool:
         "  goto wait\r\n"
         ")\r\n"
         ":unpack\r\n"
+        'if exist "%UNPACK%" rmdir /s /q "%UNPACK%"\r\n'
         "powershell -NoProfile -ExecutionPolicy Bypass "
         "-Command \"Expand-Archive -LiteralPath '%ZIP%' "
-        "-DestinationPath '%DEST%' -Force\" >nul 2>&1\r\n"
+        "-DestinationPath '%UNPACK%' -Force\" >nul 2>&1\r\n"
         "if errorlevel 1 (\r\n"
         "  timeout /t 2 /nobreak >nul\r\n"
         "  goto unpack\r\n"
         ")\r\n"
+        'set "SRC=%UNPACK%"\r\n'
+        'if exist "%UNPACK%\\SkyDock\\SkyDock.exe" set "SRC=%UNPACK%\\SkyDock"\r\n'
+        "xcopy /y /e /i /q /h \"%SRC%\\*\" \"%DEST%\\\" >nul 2>&1\r\n"
+        'rmdir /s /q "%UNPACK%" >nul 2>&1\r\n'
         'powershell -NoProfile -ExecutionPolicy Bypass '
         "-Command \"Unblock-File -LiteralPath '%EXE%'\" >nul 2>&1\r\n"
         'start "" "%EXE%"\r\n'
