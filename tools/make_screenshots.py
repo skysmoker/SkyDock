@@ -89,13 +89,18 @@ def compose(canvas_size, panels, name, bg_top="#1e2330", bg_bottom="#0e1118"):
     gradient.setColorAt(0, QColor(bg_top))
     gradient.setColorAt(1, QColor(bg_bottom))
     painter.fillRect(image.rect(), gradient)
+    # Цвет подписи подбираем по яркости фона: на светлой теме белый текст
+    # сливается с фоном и становится нечитаемым.
+    top = QColor(bg_top)
+    light_bg = (top.red() * 299 + top.green() * 587 + top.blue() * 114) / 1000 > 150
+    caption = QColor(40, 46, 58, 235) if light_bg else QColor(255, 255, 255, 210)
     y = 0
     for label, pixmap in panels:
         y += 18
         font = QFont("Segoe UI", 10)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor(255, 255, 255, 170))
+        painter.setPen(caption)
         painter.drawText(24, y + 14, label)
         y += 22
         painter.drawPixmap(24, y, pixmap)
