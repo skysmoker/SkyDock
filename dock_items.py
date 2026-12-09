@@ -157,6 +157,20 @@ class DockItem(QWidget):
         self.hover_left.emit(self)
         super().leaveEvent(event)
 
+    # Иконка перекрывает панель: drag & drop файлов переадресуем в окно дока,
+    # чтобы файл можно было бросить прямо на иконку или между ними.
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        self.window().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        self.window().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self.window().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        self.window().dropEvent(event)
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_pos = event.globalPosition().toPoint()
@@ -369,3 +383,17 @@ class DockPanel(QWidget):
                     height,
                 )
             painter.drawRoundedRect(bar, 1.5, 1.5)
+
+    # Панель перекрывает окно дока, поэтому drag & drop файлов из проводника
+    # она переадресует в окно: там файл разворачивает панель и добавляется.
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        self._window.dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        self._window.dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._window.dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        self._window.dropEvent(event)

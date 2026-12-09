@@ -175,19 +175,23 @@ def _apply_zip_update(archive: Path) -> bool:
     pid = os.getpid()
     bat = Path(tempfile.gettempdir()) / "skydock_update.bat"
     # Архив может содержать файлы и в корне, и во вложенной папке SkyDock/.
+    # Ожидание выхода приложения. find.exe в UTF-8-консоли (chcp 65001) иногда
+    # оставляет незавершённый поток и cmd зависает, поэтому ожидание вынесено
+    # в отдельный cmd /c в латинице (ANSI-кодовая страница — код выхода
+    # find.exe ошибочно принимается за код cmd) и ограничено по времени.
+    wait = (
+        "for /l %i in (1,1,600) do ("
+        f'tasklist /FI ""PID eq {pid}"" /NH 2>nul | find ""{pid}"" >nul '
+        "&& (ping -n 2 127.0.0.1 >nul) || exit /b 0"
+        ")"
+    )
     script = (
         "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
         f'set "ZIP={archive}"\r\n'
         f'set "DEST={destination}"\r\n'
         f'set "EXE={current}"\r\n'
         f'set "UNPACK={archive.parent / "skydock_unpack"}"\r\n'
-        ":wait\r\n"
-        f'tasklist /FI "PID eq {pid}" /NH 2>nul | find "{pid}" >nul\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >nul\r\n"
-        "  goto wait\r\n"
-        ")\r\n"
+        f'cmd /c "{wait}"\r\n'
         ":unpack\r\n"
         'if exist "%UNPACK%" rmdir /s /q "%UNPACK%"\r\n'
         "powershell -NoProfile -ExecutionPolicy Bypass "
@@ -210,18 +214,33 @@ def _apply_zip_update(archive: Path) -> bool:
         bat.write_text(script, encoding="utf-8")
     except OSError as exc:
         raise UpdateError(f"Не удалось создать скрипт обновления: {exc}") from exc
+    _spawn_installer(bat)
+    return True
+
+
+def _spawn_installer(bat: Path) -> None:
+    """Запустить скрипт-установщик скрыто, без окна консоли.
+
+    DETACHED_PROCESS уводит процесс из дерева приложения — его не завершит
+    закрытие SkyDock, и он переживёт выход программы; CREATE_NO_WINDOW
+    не показывает консоль вообще, поэтому «чёрное» окно не появляется.
+    """
+    creationflags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
     try:
         subprocess.Popen(
             ["cmd", "/c", str(bat)],
-            creationflags=(
-                subprocess.DETACHED_PROCESS
-                | subprocess.CREATE_NEW_PROCESS_GROUP
-            ),
+            creationflags=creationflags,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             close_fds=True,
         )
     except OSError as exc:
         raise UpdateError(f"Не удалось запустить обновление: {exc}") from exc
-    return True
 
 
 def apply_update(new_exe: Path) -> bool:
@@ -260,7 +279,9 @@ def apply_update(new_exe: Path) -> bool:
         ")\r\n"
         'powershell -NoProfile -ExecutionPolicy Bypass '
         "-Command \"Unblock-File -LiteralPath '%OLD%'\" >nul 2>&1\r\n"
-        'start "" "%OLD%"\r\n'
+        # Не ждём дочерний процесс: при закрытом стандартном вводе cmd без
+        # /c завершается сразу, а exe продолжает работать сам.
+        'start "" /b "%OLD%" >nul 2>&1\r\n'
         'del "%~f0"\r\n'
     )
     try:
@@ -268,15 +289,5 @@ def apply_update(new_exe: Path) -> bool:
     except OSError as exc:
         raise UpdateError(f"Не удалось создать скрипт обновления: {exc}") from exc
 
-    try:
-        subprocess.Popen(
-            ["cmd", "/c", str(bat)],
-            creationflags=(
-                subprocess.DETACHED_PROCESS
-                | subprocess.CREATE_NEW_PROCESS_GROUP
-            ),
-            close_fds=True,
-        )
-    except OSError as exc:
-        raise UpdateError(f"Не удалось запустить обновление: {exc}") from exc
+    _spawn_installer(bat)
     return True

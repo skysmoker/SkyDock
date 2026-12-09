@@ -1,4 +1,4 @@
-"""Конфигурация SkyDock: чтение/запись config.json рядом с исполняемым файлом."""
+﻿"""РљРѕРЅС„РёРіСѓСЂР°С†РёСЏ SkyDock: С‡С‚РµРЅРёРµ/Р·Р°РїРёСЃСЊ config.json СЂСЏРґРѕРј СЃ РёСЃРїРѕР»РЅСЏРµРјС‹Рј С„Р°Р№Р»РѕРј."""
 
 from __future__ import annotations
 
@@ -9,25 +9,25 @@ import sys
 from pathlib import Path
 
 APP_NAME = "SkyDock"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 APP_USER_MODEL_ID = "SkySmoker.SkyDock"
-AUTHOR = "Иван Черкез (@SkySmoker)"
-COPYRIGHT = "© Иван Черкез (@SkySmoker), 2025"
+AUTHOR = "РРІР°РЅ Р§РµСЂРєРµР· (@SkySmoker)"
+COPYRIGHT = "В© РРІР°РЅ Р§РµСЂРєРµР· (@SkySmoker), 2025"
 GITHUB_REPO = "skysmoker/SkyDock"
 
 DEFAULTS: dict = {
     "layout_version": 3,
     "monitor": 0,
     "side": "bottom",          # bottom | top | left | right
-    "offset": 0,               # отступ от края экрана, px
+    "offset": 0,               # РѕС‚СЃС‚СѓРї РѕС‚ РєСЂР°СЏ СЌРєСЂР°РЅР°, px
     "icon_size": 48,
-    "magnification": 1.65,     # масштаб при наведении
+    "magnification": 1.65,     # РјР°СЃС€С‚Р°Р± РїСЂРё РЅР°РІРµРґРµРЅРёРё
     "theme": "system",         # dark | light | system
-    "max_length": 0,           # 0 — авто (доля экрана), иначе px
+    "max_length": 0,           # 0 вЂ” Р°РІС‚Рѕ (РґРѕР»СЏ СЌРєСЂР°РЅР°), РёРЅР°С‡Рµ px
     "opacity": 0.78,
     "pinned": [],              # [{name, path, app_id?, id?}]
-    "launches": {},            # {ключ элемента: [{pid, started}]} — запуски из панели
-    "auto_collapse": True,     # сжиматься в тонкую плашку
+    "launches": {},            # {РєР»СЋС‡ СЌР»РµРјРµРЅС‚Р°: [{pid, started}]} вЂ” Р·Р°РїСѓСЃРєРё РёР· РїР°РЅРµР»Рё
+    "auto_collapse": True,     # СЃР¶РёРјР°С‚СЊСЃСЏ РІ С‚РѕРЅРєСѓСЋ РїР»Р°С€РєСѓ
     "autostart": False,
     "autoupdate": True,
     "hide_fullscreen": False,
@@ -36,7 +36,7 @@ DEFAULTS: dict = {
 
 
 def app_dir() -> Path:
-    """Папка рядом с .exe (portable) или с исходниками при запуске из Python."""
+    """РџР°РїРєР° СЂСЏРґРѕРј СЃ .exe (portable) РёР»Рё СЃ РёСЃС…РѕРґРЅРёРєР°РјРё РїСЂРё Р·Р°РїСѓСЃРєРµ РёР· Python."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
@@ -53,7 +53,7 @@ def icons_cache_dir() -> Path:
 
 
 class Config:
-    """Небольшая обёртка над словарём с автосохранением."""
+    """РќРµР±РѕР»СЊС€Р°СЏ РѕР±С‘СЂС‚РєР° РЅР°Рґ СЃР»РѕРІР°СЂС‘Рј СЃ Р°РІС‚РѕСЃРѕС…СЂР°РЅРµРЅРёРµРј."""
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or config_path()
@@ -75,7 +75,7 @@ class Config:
         for key, value in raw.items():
             if key not in self.data:
                 self.data[key] = value
-        # Миграция: панель теперь прижата к краю (без старого отступа).
+        # РњРёРіСЂР°С†РёСЏ: РїР°РЅРµР»СЊ С‚РµРїРµСЂСЊ РїСЂРёР¶Р°С‚Р° Рє РєСЂР°СЋ (Р±РµР· СЃС‚Р°СЂРѕРіРѕ РѕС‚СЃС‚СѓРїР°).
         if stored_version < 3:
             self.data["offset"] = 0
             self.data["layout_version"] = 3

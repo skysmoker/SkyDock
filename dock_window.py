@@ -82,6 +82,7 @@ class DockWindow(QWidget):
         self._collapse_target: float | None = None
         self._hovered: DockItem | None = None
         self._drag_item: DockItem | None = None
+        self._drop_active = False
         self._scroll_start = 0
         self._reposition_pending = False
         self._tooltip = DockTooltip()
@@ -124,6 +125,7 @@ class DockWindow(QWidget):
         outer.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         self.panel = DockPanel(self)
+        self.panel.setAcceptDrops(True)
         outer.addWidget(self.panel)
 
         self._items_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
@@ -439,7 +441,12 @@ class DockWindow(QWidget):
             return
         if time.monotonic() < self._collapse_allowed_at:
             return
-        if self._paused or self._drag_item is not None or not self.isVisible():
+        if (
+            self._paused
+            or self._drag_item is not None
+            or self._drop_active
+            or not self.isVisible()
+        ):
             return
         if self._update_in_progress():
             return
@@ -781,16 +788,71 @@ class DockWindow(QWidget):
             self._add_path(path)
 
     # --- drag & drop файлов -----------------------------------------------
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:  # noqa: N802
+    # ВАЖНО: события dragEnterEvent/dragMoveEvent/dropEvent приходят только в
+    # окно DockWindow. Панель (DockPanel) и элементы (DockItem) — дочерние
+    # виджеты: они перекрывают окно и сами перехватывают drag. Поэтому
+    # acceptDrops включается им в _build_layout, а события передаются сюда.
+    @staticmethod
+    def _dragged_apps(event) -> list[str]:
+        if not event.mimeData().hasUrls():
+            return []
+        paths = []
         for url in event.mimeData().urls():
             path = url.toLocalFile()
             if path.lower().endswith((".exe", ".lnk")):
-                self._add_path(path)
-        event.acceptProposedAction()
+                paths.append(path)
+        return paths
+
+    def _prepare_for_drop(self) -> None:
+        """Развернуть свёрнутую панель, чтобы на неё можно было бросить файл.
+
+        Пока идёт перетаскивание, раскрываем панель мгновенно: анимация
+        растянула бы приём файла на 200 мс, а курсор уже над панелью.
+        """
+        self._drop_active = True
+        self._collapse_allowed_at = time.monotonic() + 3600
+        if not self.isVisible():
+            self.show_panel()
+        if self._collapse_anim is not None:
+            self._collapse_anim.stop()
+        self._collapse_target = None
+        if self._collapse > 0.0:
+            self.collapse = 0.0
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self._dragged_apps(event):
+            self._prepare_for_drop()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if self._dragged_apps(event):
+            self._prepare_for_drop()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._drop_active = False
+        self._collapse_allowed_at = time.monotonic() + 1.0
+        self._schedule_collapse(400)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = self._dragged_apps(event)
+        self._drop_active = False
+        self._collapse_allowed_at = time.monotonic() + 1.0
+        if not paths:
+            event.ignore()
+            return
+        for path in paths:
+            self._add_path(path)
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self._schedule_collapse(600)
 
     # --- темы ------------------------------------------------------------
     def _resolve_theme(self) -> str:
@@ -964,6 +1026,16 @@ class DockWindow(QWidget):
     def _download_update(self, update: dict) -> None:
         try:
             self._paused = True
+            # Скачивание идёт в фоне; окно с прогрессом покажем без ожидания.
+            self._update_box = QMessageBox(self)
+            self._update_box.setWindowTitle("Обновление")
+            self._update_box.setIcon(QMessageBox.Icon.Information)
+            self._update_box.setText(
+                f"Скачивается SkyDock {update['version']}…\n"
+                "После загрузки приложение перезапустится автоматически."
+            )
+            self._update_box.setStandardButtons(QMessageBox.StandardButton.NoButton)
+            self._update_box.show()
             worker = DownloadWorker(
                 update["url"], str(self.config.get("github_token", ""))
             )
@@ -980,6 +1052,12 @@ class DockWindow(QWidget):
                 self, "Обновление", f"Не удалось начать загрузку:\n{exc}"
             )
 
+    def _close_update_box(self) -> None:
+        box = getattr(self, "_update_box", None)
+        if box is not None:
+            box.close()
+            self._update_box = None
+
     def _on_download_done(self, path: str) -> None:
         self._paused = False
         try:
@@ -988,15 +1066,18 @@ class DockWindow(QWidget):
                 raise updater.UpdateError("Скачанный файл пуст.")
             started = updater.apply_update(target)
         except Exception as exc:  # noqa: BLE001
+            self._close_update_box()
             QMessageBox.warning(
                 self, "Обновление", f"Не удалось установить обновление:\n{exc}"
             )
             return
         if started:
+            self._close_update_box()
             QApplication.quit()
 
     def _on_download_failed(self, message: str) -> None:
         self._paused = False
+        self._close_update_box()
         QMessageBox.warning(self, "Обновление", f"Ошибка загрузки:\n{message}")
 
     # --- настройки --------------------------------------------------------

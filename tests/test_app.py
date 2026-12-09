@@ -181,7 +181,12 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(f"PID eq {os.getpid()}", text)
         self.assertIn(str(current), text)
         self.assertIn("Unblock-File", text)
-        popen.assert_called_once()
+        # Запуск без окна консоли: иначе пользователь видит «чёрное» окно.
+        kwargs = popen.call_args.kwargs
+        self.assertTrue(kwargs["creationflags"] & updater.subprocess.CREATE_NO_WINDOW)
+        self.assertIs(kwargs["stdin"], updater.subprocess.DEVNULL)
+        self.assertIs(kwargs["stdout"], updater.subprocess.DEVNULL)
+        self.assertIs(kwargs["stderr"], updater.subprocess.DEVNULL)
 
     def test_apply_zip_update_script(self):
         context = tempfile.mkdtemp()
@@ -203,7 +208,13 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("xcopy /y /e", text)
         self.assertIn("SkyDock\\SkyDock.exe", text)
         self.assertIn(f"PID eq {os.getpid()}", text)
-        popen.assert_called_once()
+        # Ожидание выхода — отдельный cmd /c в латинице (иначе find.exe
+        # зависает в UTF-8-консоли), ограниченное 600 итерациями.
+        self.assertIn('cmd /c "for /l %i in (1,1,600)', text)
+        self.assertNotIn(":wait", text)
+        kwargs = popen.call_args.kwargs
+        self.assertTrue(kwargs["creationflags"] & updater.subprocess.CREATE_NO_WINDOW)
+        self.assertIs(kwargs["stdout"], updater.subprocess.DEVNULL)
 
     def test_apply_update_requires_frozen(self):
         with self.assertRaises(RuntimeError):
@@ -234,6 +245,38 @@ class ConfigTests(unittest.TestCase):
         config.save()
         reloaded = cfg_mod.Config(path)
         self.assertEqual(reloaded.get("custom_key"), 7)
+
+
+class FakeDropEvent:
+    """Минимальное событие drag & drop с URL-ами файлов для тестов."""
+
+    def __init__(self, paths):
+        from PyQt6.QtCore import QMimeData, QUrl
+
+        self._mime = QMimeData()
+        self._mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        self.accepted = False
+        self.ignored = False
+        self.action = None
+
+    def mimeData(self):  # noqa: N802
+        return self._mime
+
+    def accept(self):
+        self.accepted = True
+
+    def ignore(self):
+        self.ignored = True
+
+    def acceptProposedAction(self):  # noqa: N802
+        self.accepted = True
+
+    def setDropAction(self, action):  # noqa: N802
+        self.action = action
+
+
+def make_drop_event(paths):
+    return FakeDropEvent(paths)
 
 
 class SmokeTests(unittest.TestCase):
@@ -378,6 +421,59 @@ class SmokeTests(unittest.TestCase):
             window._remove_item(payload)
             self.assertEqual(config.pinned, [])
             self.assertEqual(window._launches, {})
+            window.close()
+
+    def test_drop_expands_collapsed_panel_and_adds_app(self):
+        import config as config_module
+        import win_utils
+        from dock_window import DockWindow
+
+        context = tempfile.mkdtemp()
+        cache = Path(context) / "icons_cache"
+        cache.mkdir()
+        config = config_module.Config(Path(context) / "config.json")
+        config.set("autoupdate", False)
+        config.set("auto_collapse", True)
+        with (
+            patch.object(config_module, "icons_cache_dir", return_value=cache),
+            patch.object(win_utils, "is_fullscreen_foreground", return_value=False),
+        ):
+            window = DockWindow(config)
+            window.show()
+            # Свёрнутая панель: дочерние виджеты скрыты, иначе бросить файл некуда.
+            window.set_collapse(1.0)
+            self.assertFalse(any(item.isVisible() for item in window._app_items))
+            event = make_drop_event([r"C:\Windows\System32\notepad.exe"])
+            window.dragEnterEvent(event)
+            window.dropEvent(event)
+            self.assertTrue(event.accepted)
+            self.assertEqual(window.collapse, 0.0)  # панель раскрыта
+            self.assertEqual(len(config.pinned), 1)
+            self.assertTrue(config.pinned[0]["path"].endswith("notepad.exe"))
+            self.assertEqual(len(window._app_items), 1)
+            self.assertFalse(window._drop_active)
+            window.close()
+
+    def test_panel_forwards_file_drop_to_window(self):
+        import config as config_module
+        import win_utils
+        from dock_window import DockWindow
+
+        context = tempfile.mkdtemp()
+        cache = Path(context) / "icons_cache"
+        cache.mkdir()
+        config = config_module.Config(Path(context) / "config.json")
+        config.set("autoupdate", False)
+        with (
+            patch.object(config_module, "icons_cache_dir", return_value=cache),
+            patch.object(win_utils, "is_fullscreen_foreground", return_value=False),
+        ):
+            window = DockWindow(config)
+            self.assertTrue(window.panel.acceptDrops())
+            event = make_drop_event([r"C:\Windows\System32\calc.exe"])
+            window.panel.dropEvent(event)
+            self.assertTrue(event.accepted)
+            self.assertTrue(config.pinned[0]["path"].endswith("calc.exe"))
             window.close()
 
 
