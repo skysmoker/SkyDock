@@ -149,8 +149,8 @@ python build_release.py
 ```
 
 Скрипт собирает обе сборки в `release/`: ZIP (`onedir`) и одиночный `.exe`
-(`onefile`), используя `version_info.txt` для метаданных файла. Сборка в
-GitHub Actions описана в `.github/workflows/build.yml`.
+(`onefile`), используя `version_info.txt` для метаданных файла, и проверяет, что
+`.exe` собран как GUI-приложение (без окна консоли).
 
 ## Конфигурация
 
@@ -193,11 +193,10 @@ python -m unittest discover -s tests
 | `update_checker.py` | Фоновые потоки проверки и загрузки. |
 | `version_info.txt` | Метаданные `.exe` для PyInstaller. |
 | `build_release.py` | Сборка ZIP и одиночного `.exe` в `release/`. |
-| `.github/workflows/build.yml` | CI: тесты и сборка в GitHub Actions. |
 | `tools/make_screenshots.py` | Генерация скриншотов для README. |
 | `tools/make_menu_screenshot.py` | Скриншот контекстного меню. |
 | `tests/test_app.py` | Автотесты (обновления, конфиг, панель). |
 
 ## Лицензия
 
-[MIT](LICENSE) © 2025 Иван Черкез (@SkySmoker)
+[MIT](LICENSE) © 2026 Иван Черкез (@SkySmoker)

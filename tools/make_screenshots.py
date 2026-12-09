@@ -1,15 +1,24 @@
-"""Генерация скриншотов SkyDock для README (offscreen-рендер, без показа окон)."""
+"""Генерация скриншотов SkyDock для README.
 
-import os
+ВАЖНО: рендер идёт на нативной платформе Windows (без QT_QPA_PLATFORM=offscreen).
+В offscreen-режиме Qt не видит системные шрифты (QFontDatabase пуст), и
+кириллица в подписях превращается в «квадратики». Поэтому окно дока
+показывается за пределами видимой области экрана и сразу снимается.
+"""
+
 import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = Path(__file__).resolve().parent.parent
-OUT = Path(r"C:\Users\icherkez\AppData\Local\Temp\opencode\skydock_shots")
+OUT = Path(
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else r"C:\Users\icherkez\AppData\Local\Temp\opencode\skydock_shots"
+)
+OUT.mkdir(parents=True, exist_ok=True)
 
 WORK = Path(tempfile.mkdtemp(prefix="skydock_shots_"))
 for item in list(ROOT.glob("*.py")) + [ROOT / "assets"]:
@@ -50,6 +59,9 @@ def make_window(theme, pinned):
     win = dw.DockWindow(cfg)
     win.show()
     win.reposition()
+    # Уводим окно за пределы экрана: рендер (grab) от этого не страдает,
+    # а пользователь не увидит мелькание панели на рабочем столе.
+    win.move(-4000, -4000)
     win._collapse_timer.stop()
     spin(0.5)
     return win

@@ -1,4 +1,4 @@
-﻿# РњРµС‚Р°РґР°РЅРЅС‹Рµ РІРµСЂСЃРёРё Windows РґР»СЏ PyInstaller (--version-file).
+# Метаданные версии Windows для PyInstaller (--version-file).
 VSVersionInfo(
   ffi=FixedFileInfo(
     filevers=(1, 0, 6, 0),

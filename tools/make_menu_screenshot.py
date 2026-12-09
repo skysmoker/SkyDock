@@ -1,15 +1,22 @@
-"""Генерация окна с открытым контекстным меню элемента (для скриншота README)."""
+"""Генерация окна с открытым контекстным меню элемента (для скриншота README).
 
-import os
+Рендер на нативной платформе Windows: в offscreen-режиме Qt не видит системные
+шрифты, и кириллица в подписях превращается в «квадратики».
+"""
+
 import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = Path(__file__).resolve().parent.parent
-OUT = Path(r"C:\Users\icherkez\AppData\Local\Temp\opencode\skydock_shots")
+OUT = Path(
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else r"C:\Users\icherkez\AppData\Local\Temp\opencode\skydock_shots"
+)
+OUT.mkdir(parents=True, exist_ok=True)
 WORK = Path(tempfile.mkdtemp(prefix="skydock_menu_"))
 for item in list(ROOT.glob("*.py")) + [ROOT / "assets"]:
     if not item.exists():
@@ -69,6 +76,7 @@ cfg.save()
 win = dw.DockWindow(cfg)
 win.show()
 win.reposition()
+win.move(-4000, -4000)
 win._collapse_timer.stop()
 end = time.monotonic() + 0.6
 while time.monotonic() < end:
